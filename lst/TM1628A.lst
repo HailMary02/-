@@ -1,0 +1,193 @@
+C51 COMPILER V9.56.0.0   TM1628A                                                           08/14/2026 23:57:09 PAGE 1   
+
+
+C51 COMPILER V9.56.0.0, COMPILATION OF MODULE TM1628A
+OBJECT MODULE PLACED IN .\hex\TM1628A.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE TM1628A.c OMF2 OPTIMIZE(9,SIZE) BROWSE DEBUG PRINT(.\lst\TM1628A.lst) TA
+                    -BS(2) OBJECT(.\hex\TM1628A.obj)
+
+line level    source
+
+   1          #include "includes\ca51f3sfr.h"
+   2          #include "TM1628A.h"
+   3          #include "io_init.h"
+   4          
+   5          
+   6          // 全局显存镜像数组 (索引对应关系：
+   7          // 0~1:GRID1/COM1  2~3:GRID2/COM2  4~5:GRID3/COM3  6~7:GRID4/COM4
+   8          // 8~9:GRID5/空    10~11:GRID6/COM6(数码管十位)  12~13:GRID7/COM5(数码管个位)
+   9          unsigned char tm1628_vram[14] = {0};
+  10          bit tm_refresh_lock = 0;                    //  显存锁
+  11          
+  12          /*引脚控制函数*/
+  13          void TM_STB_Set(unsigned char sta) { if(sta) TM_STB_H; else TM_STB_L; }
+  14          void TM_CLK_Set(unsigned char sta) { if(sta) TM_CLK_H; else TM_CLK_L; }
+  15          void TM_DAT_Set(unsigned char sta) { if(sta) TM_DAT_H; else TM_DAT_L; }
+  16          
+  17          /*----------------------------------------------------------------
+  18                              TM1628A_US级函数
+  19          ----------------------------------------------------------------*/
+  20          void TM1628A_DelayUs(unsigned char n)
+  21          {
+  22   1        unsigned char i;
+  23   1        while(n--)
+  24   1        {
+  25   2          for(i=0;i<25;i++);
+  26   2        }
+  27   1      }
+  28          
+  29          /*----------------------------------------------------------------
+  30                             TM1628A_写入数据函数
+  31          ----------------------------------------------------------------*/
+  32          void TM1628A_WriteByte(unsigned char dat)
+  33          {
+  34   1        unsigned char i;
+  35   1        TM_CLK_Set(0);                  // 将CLK线拉低
+  36   1        
+  37   1        for(i = 0; i < 8; i++)           // 发生一字节数据  
+  38   1        {
+  39   2          if(dat & 0X01)                 // 低位先行
+  40   2          { TM_DAT_Set(1); }
+  41   2          else
+  42   2          { TM_DAT_Set(0); }
+  43   2          
+  44   2          TM1628A_DelayUs(2);
+  45   2          TM_CLK_Set(1);;                // 将时钟线拉高以锁存数据
+  46   2          TM1628A_DelayUs(2);
+  47   2          TM_CLK_Set(0);                 // 将CLK线拉低以允许数据进行变化
+  48   2          TM1628A_DelayUs(2);
+  49   2          
+  50   2          dat >>= 1;
+  51   2        }
+  52   1      }
+  53          
+  54          /*----------------------------------------------------------------
+C51 COMPILER V9.56.0.0   TM1628A                                                           08/14/2026 23:57:09 PAGE 2   
+
+  55                             TM1628A_数据清除函数
+  56          ----------------------------------------------------------------*/
+  57          void TM1628A_Clear(void)
+  58          {
+  59   1        unsigned char i;
+  60   1        
+  61   1        TM1628A_WriteByte(DATADIR0);      // 向显示地址寄存器写数据，地址自动递增
+  62   1        
+  63   1        TM_STB_Set(0);                    // 将片选信号拉低，以允许数据开始传输
+  64   1        TM1628A_WriteByte(GRID1_ADDR);    // 写入起始地址
+  65   1        
+  66   1        for(i = 0; i < 14; i++)
+  67   1        {
+  68   2           TM1628A_WriteByte(0x00);       // 14位全写入0
+  69   2        }
+  70   1        
+  71   1        TM_STB_Set(1);                    // 将片选信号拉高，以允许结束
+  72   1      }
+  73          
+  74          /*----------------------------------------------------------------
+  75                             TM1628A_发送指令函数
+  76          ----------------------------------------------------------------*/
+  77          void TM1628A_WriteCmd(unsigned char cmd)
+  78          {
+  79   1        bit  et0_backup = ET0;
+  80   1        ET0 = 0;
+  81   1        
+  82   1        TM_STB_Set(0);             // 将片选信号拉低，以允许数据开始传输
+  83   1        TM1628A_WriteByte(cmd);    // 写入指令
+  84   1        TM_STB_Set(1);             // 将片选信号拉高，以允许结束
+  85   1        
+  86   1        ET0 =  et0_backup;
+  87   1      }
+  88          
+  89          /*----------------------------------------------------------------
+  90                             TM1628A_LED状态函数
+  91          ----------------------------------------------------------------*/
+  92          void TM1628A_DisplayGrid(unsigned char addr,unsigned char seg_low,unsigned char seg_high)
+  93          {
+  94   1        TM1628A_WriteCmd(DATADIR1);       // 写模式+固定地址
+  95   1        
+  96   1        TM_STB_Set(0);                    // 将片选信号拉低，以允许数据开始传输
+  97   1        TM1628A_WriteByte(addr);          // 写入目标地址
+  98   1        TM1628A_WriteByte(seg_low);       // 写入段码低字节
+  99   1        TM1628A_WriteByte(seg_high);      // 写入段码高字节
+ 100   1        TM_STB_Set(1);                    // 将片选信号拉高，以允许结束
+ 101   1      }
+ 102          
+ 103          /*----------------------------------------------------------------
+ 104                             TM1628A_LED全亮函数
+ 105          ----------------------------------------------------------------*/
+ 106          void TM1628A_DisplayON(void)
+ 107          {
+ 108   1        unsigned char i;
+ 109   1        
+ 110   1        TM1628A_WriteByte(DATADIR0);      // 向显示地址寄存器写数据，地址自动递增
+ 111   1        
+ 112   1         TM_STB_Set(0);                   // 将片选信号拉低，以允许数据开始传输
+ 113   1      
+ 114   1        TM1628A_WriteByte(GRID1_ADDR);    // 写入起始地址
+ 115   1        
+ 116   1        for(i = 0; i < 7; i++)
+C51 COMPILER V9.56.0.0   TM1628A                                                           08/14/2026 23:57:09 PAGE 3   
+
+ 117   1        {
+ 118   2          TM1628A_WriteByte(0xFC);        // 14位全写入1
+ 119   2          TM1628A_WriteByte(0x03);
+ 120   2        }
+ 121   1        
+ 122   1         TM_STB_Set(1);                   // 将片选信号拉高，以允许结束
+ 123   1      }
+ 124          
+ 125          /*-----------------------------------------------------------------------
+ 126            将显存镜像全部刷新TM1628芯片
+ 127            修改VRAM必须调用此函数，硬件显示才会更新
+ 128          -----------------------------------------------------------------------*/
+ 129          void TM1628A_Refresh(void)
+ 130          {
+ 131   1          unsigned char i;
+ 132   1          bit et0_backup = ET0;
+ 133   1          ET0 = 0;
+ 134   1      
+ 135   1          TM1628A_WriteCmd(DATADIR0);
+ 136   1          
+ 137   1          TM_STB_Set(0);
+ 138   1          TM1628A_WriteByte(GRID1_ADDR);
+ 139   1        
+ 140   1          for(i = 0; i < 14; i++)
+ 141   1          {
+ 142   2            TM1628A_WriteByte(tm1628_vram[i]);
+ 143   2          }
+ 144   1          TM_STB_Set(1);
+ 145   1          
+ 146   1          ET0 = et0_backup;
+ 147   1      }
+ 148          
+ 149          /*---------------------------------------------------------------------
+ 150                             TM1628A初始化函数
+ 151          ---------------------------------------------------------------------*/
+ 152          void TM1628A_Init(void)
+ 153          {
+ 154   1        TM_STB_Set(1);
+ 155   1        TM_CLK_Set(1);
+ 156   1        TM_DAT_Set(1);
+ 157   1        
+ 158   1        TM1628A_WriteCmd(DISPMODE7);      // 设置为显示模式
+ 159   1        TM1628A_Clear();                  // 清除，上电必须
+ 160   1        TM1628A_WriteCmd(BRIGHTNESS_5);   // 设为5级亮度
+ 161   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    282    ----
+   CONSTANT SIZE    =     20    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =     14       1
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =      1       2
+   EDATA SIZE       =   ----    ----
+   HDATA SIZE       =   ----    ----
+   XDATA CONST SIZE =   ----    ----
+   FAR CONST SIZE   =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

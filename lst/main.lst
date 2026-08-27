@@ -1,0 +1,1372 @@
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 1   
+
+
+C51 COMPILER V9.56.0.0, COMPILATION OF MODULE MAIN
+OBJECT MODULE PLACED IN .\hex\main.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE main.c OMF2 OPTIMIZE(9,SIZE) BROWSE DEBUG PRINT(.\lst\main.lst) TABS(2) 
+                    -OBJECT(.\hex\main.obj)
+
+line level    source
+
+   1          #ifndef _MAIN_C_
+   2          #define _MAIN_C_
+   3          /*********************************************************************************************************
+             -************/
+   4          #include "ca51f_config.h"
+   5          #include "includes\ca51f3sfr.h"
+   6          #include "includes\ca51f3xsfr.h"
+   7          #include "includes\gpiodef_f3.h"
+   8          
+   9          #include "Library\includes\delay.h"
+  10          #include "Library\includes\uart.h"
+  11          #include "Library\includes\system_clock.h"
+  12          #include "Library\Includes\rtc.h" 
+  13          #include "Library\Includes\pwm.h" 
+  14          #include "includes\system.h"
+  15          #include "Library\includes\adc.h"
+  16          #include "Library\includes\wdt.h"
+  17          /*********************************************************************************************************
+             -************/
+  18          #include "TS_Lib\Includes\ts_configuration.h"
+  19          #include "TS_Lib\Includes\ts_def.h"
+  20          #include "TS_Lib\Includes\ts_api.h"
+  21          #include "TS_Lib\Includes\ts_service.h"
+  22          /*********************************************************************************************************
+             -************/
+  23          #include "service.h"
+  24          #include "TM1628A.h"
+  25          #include "io_init.h"
+  26          /*********************************************************************************************************
+             -************/
+  27          unsigned char         disp_dir = 0;               // ¹¦ÄÜ×ª»»ÐòÁÐ
+  28          volatile unsigned int adc_cnt  = 0;               // ADC¼ÆÊ±
+  29          volatile unsigned int Sys_Init = 2000;            // ÉÏµç³õÊ¼»¯ÐòÁÐ
+  30          unsigned char         active_func = 0;            // ¼ÇÂ¼µ±Ç°¼¤»î¹¦ÄÜ£¬0=ÎÞ¹¦ÄÜ
+  31          extern unsigned char  AdcData;                    // »ñÈ¡ADC²ÉÑùÖµ
+  32          extern signed char    NtcData;                    // »ñÈ¡µ½µÄÎÂ¶ÈÖµ
+  33          extern bit            adc_disp_flag;              // ADCÏÔÊ¾Ê±±ê
+  34          
+  35          unsigned char          TEMP_OR_TIMING = 1;        // ÎÂ¶È»ò¼ÆÊ±±êÖ¾Î»
+  36          volatile unsigned char JS_30S_CNT = 30;           // ´ý»ú30Ãë¼ÆÊ±
+  37          
+  38          unsigned char JS_15S_CNT = 15;
+  39          
+  40                        
+  41          /*--------------------------------------------------------------------------------------------------------
+             --*/
+  42          #define INT_TIME_T0     100        // ¶¨Ê±Ê±¼ä£¬µ¥Î»Îªus
+  43          #define TH_VAL_T0       (unsigned char)((0x2000 - (INT_TIME_T0*(FOSC/500))/12000)>>5)
+  44          #define TL_VAL_T0       (unsigned char)(0x2000 - (INT_TIME_T0*(FOSC/500))/12000)&0x1F
+  45            
+  46          #define INT_TIME_T1     2000        // ¶¨Ê±Ê±¼ä£¬µ¥Î»Îªus
+  47          #define TH_VAL_T1       (unsigned char)((0x10000 - (INT_TIME_T1*(FOSC/1000))/12000)>>8)
+  48          #define TL_VAL_T1       (unsigned char)(0x10000 - (INT_TIME_T1*(FOSC/1000))/12000)
+  49          /*--------------------------------------------------------------------------------------------------------
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 2   
+
+             ------------------*/
+  50          volatile unsigned char  Tx_69_Num = 0;              //¶þÏßÖÆ ·¢ËÍ´ÎÊý£¬==0 Í£Ö¹·¢Éä
+  51          volatile unsigned char  inc_num;                    //[69Ð­Òé] Ò»´ÎÓÐÐ§Ö¸Áî±ä»¯Ò»´Î
+  52          volatile unsigned char  Protocol_Stat = 0;          //¶þÏß69Ð­Òé£¬·¢ËÍ×´Ì¬×Ö
+  53          volatile unsigned char  protocol_count = 0;         //¶þÏß69Ð­Òé£¬¸ßµÍµçÆ½ÑÓÊ±Öµ
+  54          volatile unsigned long  tx_reg;                     //¶þÏß69Ð­Òé£¬³¤ÕûÐÍ4×Ö½Ú£¨·¢ËÍ×Ö½Ú£©
+  55          volatile unsigned char  tw_count;                   //¶þÏß69Ð­Òé£¬Âö¿íÑÓÊ±Öµ
+  56          volatile unsigned char  protocol_len;               //¶þÏß69Ð­Òé£¬·¢ËÍ×Ö³¤¶È¼ÆÊý
+  57          volatile unsigned char  tx_busy = 0;                //·¢ËÍÃ¦±íÊ¾Î»
+  58          /*--------------------------------------------------------------------------------------------------------
+             ------------------*/
+  59          
+  60          /********************************************************************************************************
+  61          ËµÃ÷£º
+  62          ----------------------------------------------------------------------------------------------------------
+             ---
+  63          1.ts_configuration.hÊÇ´¥ÃþµÄÅäÖÃÎÄ¼þ£¬¿ÉÔÚÅäÖÃÎÄ¼þÖÐÉèÖÃ´¥ÃþÍ¨µÀ¡¢ÁéÃô¶ÈµÈ¡£Ïê¼ûts_configuration.hÖÐµÄËµÃ÷
+             -¡£
+  64          ----------------------------------------------------------------------------------------------------------
+             ---
+  65          2.Èç¹ûÐèÒªÊ¹ÓÃUARTÀ´µ÷ÊÔ£¬¿ÉÔÚca51f5_config.hÖÐ´ò¿ªºê¶¨ÒåUART0_EN
+  66          ----------------------------------------------------------------------------------------------------------
+             ---
+  67          3.´¥Ãþ¿â¶ÔÍâµÄÊý¾Ý½Ó¿ÚÎªKeysFlagSN£¬ÓÃ»§¿É¸ù¾ÝKeysFlagSNµÄÖµÀ´ÅÐ¶Ï´¥Ãþ¼üÊÇ·ñ°´ÏÂ£¨Èç¹û´¥Ãþ¼ü°´ÏÂ£¬KeysFlag
+             -SN
+  68          µÄ¶ÔÓ¦Î»Ò»Ö±Îª1£¬´¥Ãþ¼üËÉ¿ª£¬¶ÔÓ¦Î»±äÎª0£©£¬TS_KeyÊÇ¸ù¾ÝKeysFlagSNµÄÖµÉú³ÉµÄ°´¼üÏûÏ¢£¬ÓÃ»§Èç²»Ê¹ÓÃ¿ÉºöÂÔ¡£
+  69          ----------------------------------------------------------------------------------------------------------
+             ---
+  70          4.Ê¹ÄÜÁË´¥ÃþÊ¡µçÄ£Ê½ºó£¬ÔÚÎÞ°´¼üÊ±£¬ÔÚ¶¨ÒåµÄÊ±¼äºó»á½øÈëÊ¡µçÄ£Ê½£¬½øÈëÊ¡µçÄ£Ê½Ç°»á¹Ø±ÕTMCÖÐ¶ÏºÍ´¥ÃþÖÐ¶Ï£¨×
+             -¢Òâ£¬×Ü
+  71          ÖÐ¶ÏÈÔÊÇ¿ªÆôµÄ£©£¬ÔÚ´¥ÃþÊ¡µçÄ£Ê½ÏÂ£¬CPU»á½øÈëSTOPÄ£Ê½£¬ÔÚ±»´¥Ãþ»½ÐÑºó£¬³ÌÐòÔÚÊ¡µçº¯Êý£¨TS_EnterSleepMode£©
+             -µÄÑ­»·ÄÚÔËÐÐ£¨×¢Òâ£¬´¥ÃþÊ¡µçÄ£Ê½³ÌÐò²»
+  72          »áÔÚÖ÷Ñ­»·ÄÚÔËÐÐ£©£¬ÔÚ´¥ÃþÊ¡µçÄ£Ê½ÏÂÈç¹û»¹ÒªÏìÓ¦ÆäËûÖÐ¶Ï£¬ÓÃ»§ÐèÔÚ½øÈë´¥ÃþÊ¡µçÄ£Ê½Ç°×ÔÐÐ¿ªÆôÆäËûÖÐ¶Ï£¬
+  73          Èç¹ûÐèÒªÍË³öÊ¡µçÄ£Ê½£¬ÓÃ»§Ö»ÐèÒªÔÚÊ¡µçº¯ÊýÑ­»·ÄÚ¼ÓÈëÌõ¼þÅÐ¶Ï£¬Ìø³öÑ­»·¼´¿É¡£
+  74          
+  75          ±äÁ¿TS_SleepEnÊÇ¿ØÖÆ´¥ÃþÊ¡µçÄ£Ê½µÄ¿ª¹Ø£¬Èç¹ûÏ£Íû³ÌÐòÔÚÄ³Ð©Ìõ¼þÏÂ²»½øÈëÊ¡µçÄ£Ê½£¬Ö»ÐèÔÚ´ËÌõ¼þÏÂÉèÖÃTS_Sleep
+             -En = 0£»
+  76          
+  77          
+  78          ----------------------------------------------------------------------------------------------------------
+             ---
+  79          5.´¥ÃþÍâ¹ÒµçÈÝ(¼´TK_CAPÒý½ÅÁ¬½ÓµçÈÝ)·¶Î§£º6nF~50nF,½¨ÒéÖµ£º20nF£¨¼´203£©
+  80          ----------------------------------------------------------------------------------------------------------
+             ---
+  81          6.´¥ÃþÒý½Å´®Áªµç×è·¶Î§£º0~5K£¬½¨ÒéÖµ£º1KÅ·Ä·£¬Èç¹ûÓÐ¿¹¶Ô½²»úµÈµç´Å¸ÉÈÅÒªÇó£¬ ´Ëµç×èÖÁÉÙ3KÒÔÉÏ¡£
+  82          ********************************************************************************************************/
+  83          unsigned char read_inner_trim(void)       
+  84          {
+  85   1        unsigned char value;
+  86   1        FSCMD = 0x80; 
+  87   1        PTSH = 0x00;        
+  88   1        PTSL = 0x24;      
+  89   1        FSCMD = 0x81;           
+  90   1        value = FSDAT;
+  91   1        FSCMD = 0;
+  92   1        return value;
+  93   1      }
+  94          void SystemInit(void)
+  95          {
+  96   1      #ifdef LVD_RST_ENABLE
+  97   1        LVDCON = 0xc1;  //ÉèÖÃLVD¸´Î»µçÑ¹Îª2V
+  98   1      #endif
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 3   
+
+  99   1      #if (SYSCLK_SRC == PLL)
+ 100   1        Sys_Clk_Set_PLL(PLL_Multiple);  
+ 101   1      #endif
+ 102   1      #ifdef UART0_EN
+ 103   1        Uart0_Initial(UART0_BAUTRATE);
+ 104   1      #endif
+ 105   1      #ifdef UART1_EN
+                Uart1_Initial(UART1_BAUTRATE);
+              #endif
+ 108   1      
+ 109   1      #if (RTC_CLK_SELECT == IRCL)
+ 110   1      //¿´ÃÅ¹·Ê±ÖÓÔ´ÎªIRCL
+ 111   1        CKCON |= ILCKE;                                 //Ê¹ÄÜIRCL
+ 112   1        WDCON  = WDTS(WDTS_IRCL) | WDRE(WDRE_reset);    //ÉèÖÃ¿´ÃÅ¹·Ê±ÖÓÔ´ÎªILCKE£¬Ä£Ê½Îª¸´Î»Ä£Ê½
+ 113   1      #elif (RTC_CLK_SELECT == XOSCL) 
+                CKCON |= XLCKE;
+                while(!(CKCON & XLSTA));
+                WDCON  = WDTS(WDTS_XOSCL) | WDRE(WDRE_reset);   //ÉèÖÃ¿´ÃÅ¹·Ê±ÖÓÔ´ÎªXOSCL£¬Ä£Ê½Îª¸´Î»Ä£Ê½
+              #endif
+ 118   1        WDVTHH = 0;                                     //¿´ÃÅ¹·¸´Î»ãÐÖµ¸ß°ËÎ»ÉèÖÃ µ±Ç°ÖµÎª5s 
+ 119   1        WDVTHL = 75;                                    //¿´ÃÅ¹·¸´Î»ãÐÖµµÍ°ËÎ»ÉèÖÃ
+ 120   1        WDFLG =  0xA5;  
+ 121   1        
+ 122   1        
+ 123   1        ADCFGH = (ADCFGH&0xC0) | VTRIM(read_inner_trim());  //¼ÓÔØADCÄÚ²¿»ù×¼Ð£×¼Öµ
+ 124   1      }
+ 125          
+ 126          
+ 127          /*-----------------------------------------------------------------------------
+ 128                         IO³õÊ¼»¯º¯Êý
+ 129          -----------------------------------------------------------------------------*/
+ 130          void io_Initialize(void)
+ 131          {
+ 132   1        TKEY4_APP;
+ 133   1        TKEY5_APP;
+ 134   1        TKEY6_APP;
+ 135   1        TKEY7_APP;
+ 136   1        TKEY8_APP;
+ 137   1        TKEY9_APP;
+ 138   1        TKEY10_APP;
+ 139   1        TKEY11_APP;
+ 140   1        TKEY12_APP;
+ 141   1        TKEY13_APP;
+ 142   1        TKEY14_APP;
+ 143   1        TKEY15_APP;
+ 144   1        TKEY16_APP;
+ 145   1        TKEY17_APP;
+ 146   1        TKEY18_APP;
+ 147   1        TKEY19_APP;
+ 148   1        
+ 149   1        TM_DAT;
+ 150   1        TM_CLK;
+ 151   1        TM_STB;
+ 152   1        
+ 153   1        PIN_TX;
+ 154   1        DATA_TX_H;
+ 155   1        
+ 156   1          P30 = 1;
+ 157   1          P31 = 1;
+ 158   1      }
+ 159          
+ 160          /*--------------------------------------------------------------------------------------
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 4   
+
+ 161                                       ¡¾Ö¸Ê¾µÆ±êÖ¾Î»³õÊ¼»¯¡¿
+ 162          ---------------------------------------------------------------------------------------*/
+ 163          void Led_flag_init(void)
+ 164          {
+ 165   1        
+ 166   1       led_dir.zhaom_flag    = 0;            // ÕÕÃ÷
+ 167   1       led_dir.xyd_flag      = 0;            // Ð¡Ò¹µÆ
+ 168   1       led_dir.AIhw_flag     = 0;            // AIºãÎÂ
+ 169   1       led_dir.cqjw_flag     = 0;            // ³¬Ç¿¾»Î¶
+ 170   1       led_dir.chuif_flag    = 0;            // ´µ·ç
+ 171   1       led_dir.qn_flag       = 0;            // Ç¿Å¯
+ 172   1       led_dir.rn_flag       = 0;            // ÈõÅ¯
+ 173   1       led_dir.add_flag      = 0;            // '+'·ûºÅ
+ 174   1       led_dir.minus_flag    = 0;            // '-'·ûºÅ
+ 175   1       led_dir.fenx_flag     = 0;            // ·çÏò
+ 176   1       led_dir.huanq_flag    = 0;            // »»Æø
+ 177   1       led_dir.rgz_flag      = 0;            // ÈÈ¸ÉÔï
+ 178   1       led_dir.lgz_flag      = 0;            // Á¹¸ÉÔï
+ 179   1       led_dir.jhcs_flag     = 0;            // ¾»»¯³ýÊª
+ 180   1       led_dir.gfms_flag     = 0;            // ¸É·¢Ä£Ê½
+ 181   1        
+ 182   1        active_func = 0;
+ 183   1      //  JS_30S_CNT  = 30;
+ 184   1      }
+ 185          
+ 186          /*--------------------------------------------------------------------------------------
+ 187                                       ¡¾69Ð­ÒéÊý¾ÝÖ¡×°ÔØ¡¿
+ 188          ---------------------------------------------------------------------------------------*/
+ 189          void load_Protocol(unsigned char head, unsigned char control)
+ 190          {
+ 191   1       unsigned char sum = 0;
+ 192   1       unsigned long l3,l2,l1,l0; 
+ 193   1       inc_num++; 
+ 194   1       if(inc_num >= 200) inc_num = 0;
+ 195   1      
+ 196   1       sum += head;                             //Êý¾ÝÍ·
+ 197   1       sum += control;                          //ÃüÁî×Ö
+ 198   1       sum += inc_num;                          //Ò»´ÎÓÐÐ§Ö¸Áî±ä»¯Ò»´Î
+ 199   1          
+ 200   1       head    = ~head;
+ 201   1       control = ~control;
+ 202   1       inc_num = ~inc_num;
+ 203   1       sum     = ~sum;
+ 204   1       
+ 205   1       l3  = head;  
+ 206   1       l3  <<= 24;
+ 207   1       l2  = control;
+ 208   1       l2 <<= 16;
+ 209   1       l1  = inc_num;
+ 210   1       l1 <<= 8;
+ 211   1       l0  = sum;
+ 212   1       tx_reg = l3 + l2 + l1 + l0;
+ 213   1       
+ 214   1       Tx_69_Num = 2;                           //ÖÃ·¢Éä2´Î ±êÖ¾
+ 215   1       tx_busy = 1;                             //ÖÃÎ»Ã¦·¢ËÍ±êÖ¾Î»
+ 216   1      }
+ 217          
+ 218          /*------------------------------------------------------------------------------------*/
+ 219          
+ 220          /*--------------------------------------------------------------------------------------
+ 221                                       ¡¾¶¨Ê±Æ÷ 0 ¡¿
+ 222          ---------------------------------------------------------------------------------------*/
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 5   
+
+ 223          void Timer0_Init()
+ 224          {
+ 225   1        TMOD = (TMOD&0xFC)|0x00;        //Ä£Ê½Ñ¡Ôñ: ¶¨Ê±Æ÷0£¬Ä£Ê½0¡£
+ 226   1        TH0 = TH_VAL_T0;                //¸ß8Î»×°³õÖµ
+ 227   1        TL0 = TL_VAL_T0;                //µÍ8Î»×°³õÖµ
+ 228   1        
+ 229   1        TR0 = 1;       //¶¨Ê±Æ÷0Ê¹ÄÜ  
+ 230   1        ET0 = 1;       //¶¨Ê±Æ÷0ÖÐ¶ÏÊ¹ÄÜ
+ 231   1        PT0 = 0;       //ÉèÖÃ¶¨Ê±Æ÷0ÖÐ¶ÏÓÅÏÈ¼¶Îª¸ßÓÅÏÈ¼¶
+ 232   1      }
+ 233          /*-------------------------------------------------------------------------------------*/
+ 234          
+ 235          /*--------------------------------------------------------------------------------------
+ 236                                       ¡¾¶¨Ê±Æ÷ 1 ¡¿
+ 237          ---------------------------------------------------------------------------------------*/
+ 238          void Timer1_Init()
+ 239          {
+ 240   1        TMOD = (TMOD&0xFC)|0x10;        //Ä£Ê½Ñ¡Ôñ: ¶¨Ê±Æ÷1£¬Ä£Ê½1¡£
+ 241   1        TH1 = TH_VAL_T1;                //¸ß8Î»×°³õÖµ
+ 242   1        TL1 = TL_VAL_T1;                //µÍ8Î»×°³õÖµ
+ 243   1        
+ 244   1        TR1 = 1;       //¶¨Ê±Æ÷1Ê¹ÄÜ  
+ 245   1        ET1 = 1;       //¶¨Ê±Æ÷1ÖÐ¶ÏÊ¹ÄÜ
+ 246   1        PT1 = 1;       //ÉèÖÃ¶¨Ê±Æ÷1ÖÐ¶ÏÓÅÏÈ¼¶ÎªµÍÓÅÏÈ¼¶
+ 247   1      }
+ 248          /*-------------------------------------------------------------------------------------*/
+ 249          
+ 250          /*--------------------------------------------------------------------------------------
+ 251                                       ¡¾ADC³õÊ¼»¯¡¿
+ 252          ---------------------------------------------------------------------------------------*/
+ 253          void ADC_Init()
+ 254          {
+ 255   1        P12F = 5;                                         //ÉèÖÃ P12 Îª ADC Òý½Å
+ 256   1        ADCON   = AST(0) | ADIE(1) | HTME(7) | VSEL(1);   //Ê¹ÄÜ ADC ÖÐ¶Ï£¬ÉèÖÃ²ÉÑùÖÜÆÚ£¬Ñ¡Ôñ VDD Îª²Î¿¼µçÑ¹
+ 257   1        ADCFGH = AOPS(NO_AMP) | VTRIM(read_inner_trim()); //¼ÓÔØÄÚ²¿1.5VÐ£×¼Öµ
+ 258   1        ADCFGL  = ACKD(7) | ADCALE(0) | ADCHS(ADC_CH2);   //ÉèÖÃ ADC Ê±ÖÓ·ÖÆµ£¬Ñ¡Ôñ ADC Í¨µÀÎª ADC2
+ 259   1        ADCON  |= AST(1);                                 //Æô¶¯ AD ×ª»»
+ 260   1        INT2EN  = 1;                                      //INT2 ÖÐ¶ÏÊ¹ÄÜ
+ 261   1      }
+ 262          /*-------------------------------------------------------------------------------------*/
+ 263          
+ 264          /*-----------------------------------------------------------------------------
+ 265                          ÊýÂë¹ÜÏÔÊ¾º¯Êý
+ 266          -----------------------------------------------------------------------------*/
+ 267          void TM_DisplayEn(void)
+ 268          {
+ 269   1          unsigned char dp_ten,dp_one;
+ 270   1          unsigned char show = 0;
+ 271   1        
+ 272   1          if(TEMP_OR_TIMING == 1)
+ 273   1          { dp_ten = 0x10; dp_one = 0x00; 
+ 274   2            show = NtcData; }
+ 275   1          
+ 276   1          else if(TEMP_OR_TIMING == 2 ||  TEMP_OR_TIMING == 3)
+ 277   1          { 
+ 278   2            if(TEMP_OR_TIMING == 2)
+ 279   2            {  dp_ten = 0x00; 
+ 280   3               dp_one = 0x10; 
+ 281   3               show = JS_30S_CNT; }
+ 282   2            
+ 283   2            else if(TEMP_OR_TIMING == 3)
+ 284   2            {
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 6   
+
+ 285   3              dp_ten = 0x00; 
+ 286   3              dp_one = 0x10; 
+ 287   3              show = JS_15S_CNT;
+ 288   3            }
+ 289   2          }
+ 290   1          
+ 291   1          else
+ 292   1          { dp_ten = 0x00; dp_one = 0x00; }
+ 293   1          
+ 294   1          tm1628_vram[10] = seg_table_low[show  % 10] | dp_one;
+ 295   1          tm1628_vram[11] = seg_table_high[show % 10];
+ 296   1          tm1628_vram[12] = seg_table_low[show  / 10] | dp_ten;
+ 297   1          tm1628_vram[13] = seg_table_high[show / 10];
+ 298   1        
+ 299   1      }
+ 300          
+ 301          /*-------------------------------------------------------------------
+ 302                            ÕÕÃ÷¶¯×÷
+ 303          -------------------------------------------------------------------*/
+ 304          void Turn_Lighting(void)
+ 305          {
+ 306   1        led_dir.zhaom_flag = ~led_dir.zhaom_flag;
+ 307   1        if(led_dir.zhaom_flag)
+ 308   1        {
+ 309   2          LED_SET_ON(LED_GROUP_2, LED_F);
+ 310   2          LED_SET_OFF(LED_GROUP_1, LED_F);
+ 311   2          load_Protocol(0x69, 0x01);
+ 312   2        }
+ 313   1        else
+ 314   1        {
+ 315   2          LED_SET_ON(LED_GROUP_1, LED_F);
+ 316   2          LED_SET_OFF(LED_GROUP_2, LED_F);
+ 317   2          load_Protocol(0x69, 0x81);
+ 318   2        }
+ 319   1        disp_dir = 0;
+ 320   1      }
+ 321          
+ 322          /*-------------------------------------------------------------------
+ 323                            Ð¡Ò¹µÆ¶¯×÷
+ 324          -------------------------------------------------------------------*/
+ 325          void Turn_Nightlight(void)
+ 326          { 
+ 327   1        led_dir.xyd_flag = ~led_dir.xyd_flag;
+ 328   1        
+ 329   1        if(led_dir.xyd_flag)
+ 330   1        {
+ 331   2          LED_SET_ON(LED_GROUP_4, LED_F);
+ 332   2          LED_SET_OFF(LED_GROUP_3, LED_F);
+ 333   2        }
+ 334   1        else
+ 335   1        {
+ 336   2          LED_SET_ON(LED_GROUP_3, LED_F);
+ 337   2          LED_SET_OFF(LED_GROUP_4, LED_F);
+ 338   2        }
+ 339   1        disp_dir = 0;
+ 340   1      }
+ 341          
+ 342          /*-------------------------------------------------------------------
+ 343                           AIºãÎÂ
+ 344          -------------------------------------------------------------------*/
+ 345          void Turn_AI_Constant_Temperature(void)
+ 346          { 
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 7   
+
+ 347   1        led_dir.AIhw_flag = ~led_dir.AIhw_flag;
+ 348   1        
+ 349   1        if(led_dir.AIhw_flag)
+ 350   1        {
+ 351   2          LED_SET_ON(LED_GROUP_2, LED_G);
+ 352   2          LED_SET_OFF(LED_GROUP_1, LED_G);
+ 353   2        }
+ 354   1        else
+ 355   1        {
+ 356   2          LED_SET_ON(LED_GROUP_1, LED_G);
+ 357   2          LED_SET_OFF(LED_GROUP_2, LED_G);
+ 358   2        }
+ 359   1        disp_dir = 0;
+ 360   1      }
+ 361          
+ 362          /*-------------------------------------------------------------------
+ 363                            ³¬Ç¿¾»Î¶¶¯×÷
+ 364          -------------------------------------------------------------------*/
+ 365          void Turn_SuperStrong_OdorRemoval(void)
+ 366          { 
+ 367   1        led_dir.cqjw_flag = ~led_dir.cqjw_flag;
+ 368   1        
+ 369   1        if(led_dir.cqjw_flag)
+ 370   1        {
+ 371   2          LED_SET_ON(LED_GROUP_4, LED_G);
+ 372   2          LED_SET_OFF(LED_GROUP_3, LED_G);
+ 373   2        }
+ 374   1        else
+ 375   1        {
+ 376   2          LED_SET_ON(LED_GROUP_3, LED_G);
+ 377   2          LED_SET_OFF(LED_GROUP_4, LED_G);
+ 378   2        }
+ 379   1        disp_dir = 0;
+ 380   1      }
+ 381          
+ 382          /*-------------------------------------------------------------------
+ 383                           ´µ·ç¶¯×÷
+ 384          -------------------------------------------------------------------*/
+ 385          void Turn_Blow_dry(void)
+ 386          { 
+ 387   1        led_dir.chuif_flag = ~led_dir.chuif_flag;
+ 388   1        
+ 389   1        if(led_dir.chuif_flag)
+ 390   1        {
+ 391   2          LED_SET_ON(LED_GROUP_2, LED_A);
+ 392   2          LED_SET_OFF(LED_GROUP_1, LED_A);
+ 393   2          load_Protocol(0x69, 0x02);
+ 394   2        }
+ 395   1        else
+ 396   1        {
+ 397   2          LED_SET_ON(LED_GROUP_1, LED_A);
+ 398   2          LED_SET_OFF(LED_GROUP_2, LED_A);
+ 399   2          load_Protocol(0x69, 0x82);
+ 400   2          
+ 401   2          Js_dir.Js_15s_flag = 0;
+ 402   2          TEMP_OR_TIMING = 1;
+ 403   2          
+ 404   2          if(Js_dir.Js_30s_flag == 0)
+ 405   2          {
+ 406   3            Js_dir.Js_Start = 0;
+ 407   3          }
+ 408   2        }
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 8   
+
+ 409   1        disp_dir = 0;
+ 410   1      }
+ 411          
+ 412          /*-------------------------------------------------------------------
+ 413                           Ç¿Å¯¶¯×÷
+ 414          -------------------------------------------------------------------*/
+ 415          void Turn_StrongWarmth(void)
+ 416          { 
+ 417   1        led_dir.qn_flag = ~led_dir.qn_flag;
+ 418   1        
+ 419   1        if(led_dir.qn_flag)
+ 420   1        {
+ 421   2          LED_SET_ON(LED_GROUP_4, LED_A);
+ 422   2          LED_SET_OFF(LED_GROUP_3, LED_A);
+ 423   2          load_Protocol(0x69, 0x04);
+ 424   2        }
+ 425   1        else
+ 426   1        {
+ 427   2          LED_SET_ON(LED_GROUP_3, LED_A);
+ 428   2          LED_SET_OFF(LED_GROUP_4, LED_A);
+ 429   2          load_Protocol(0x69, 0x84);
+ 430   2        }
+ 431   1        disp_dir = 0;
+ 432   1      }
+ 433          
+ 434          /*-------------------------------------------------------------------
+ 435                           ÈõÅ¯¶¯×÷
+ 436          -------------------------------------------------------------------*/
+ 437          void Turn_MildWarmth(void)
+ 438          { 
+ 439   1        led_dir.rn_flag = ~led_dir.rn_flag;
+ 440   1        
+ 441   1        if(led_dir.rn_flag)
+ 442   1        {
+ 443   2          LED_SET_ON(LED_GROUP_2, LED_B);
+ 444   2          LED_SET_OFF(LED_GROUP_1, LED_B);
+ 445   2          load_Protocol(0x69, 0x05);
+ 446   2        }
+ 447   1        else
+ 448   1        {
+ 449   2          LED_SET_ON(LED_GROUP_1, LED_B);
+ 450   2          LED_SET_OFF(LED_GROUP_2, LED_B);
+ 451   2          load_Protocol(0x69, 0x85);
+ 452   2        }
+ 453   1        disp_dir = 0;
+ 454   1      }
+ 455          
+ 456          /*-------------------------------------------------------------------
+ 457                           '+'¶¯×÷
+ 458          -------------------------------------------------------------------*/
+ 459          void Turn_AddaSymbol(void)
+ 460          { 
+ 461   1        led_dir.add_flag = ~led_dir.add_flag;
+ 462   1        
+ 463   1        if(led_dir.add_flag)
+ 464   1        {
+ 465   2          LED_SET_ON(LED_GROUP_4, LED_B);
+ 466   2          LED_SET_OFF(LED_GROUP_3, LED_B);
+ 467   2        }
+ 468   1        else
+ 469   1        {
+ 470   2          LED_SET_ON(LED_GROUP_3, LED_B);
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 9   
+
+ 471   2          LED_SET_OFF(LED_GROUP_4, LED_B);
+ 472   2        }
+ 473   1        disp_dir = 0;
+ 474   1      }
+ 475          
+ 476          /*-------------------------------------------------------------------
+ 477                           '-'¶¯×÷
+ 478          -------------------------------------------------------------------*/
+ 479          void Turn_MinusSign(void)
+ 480          { 
+ 481   1        led_dir.minus_flag = ~led_dir.minus_flag;
+ 482   1        
+ 483   1        if(led_dir.minus_flag)
+ 484   1        {
+ 485   2          LED_SET_ON(LED_GROUP_2, LED_E);
+ 486   2          LED_SET_OFF(LED_GROUP_1, LED_E);
+ 487   2        }
+ 488   1        else
+ 489   1        {
+ 490   2          LED_SET_ON(LED_GROUP_1, LED_E);
+ 491   2          LED_SET_OFF(LED_GROUP_2, LED_E);
+ 492   2        }
+ 493   1        disp_dir = 0;
+ 494   1      }
+ 495          
+ 496          /*-------------------------------------------------------------------
+ 497                           ·çÏò¶¯×÷
+ 498          -------------------------------------------------------------------*/
+ 499          void Turn_Winddirec(void)
+ 500          { 
+ 501   1        led_dir.fenx_flag = ~led_dir.fenx_flag;
+ 502   1        
+ 503   1        if(led_dir.fenx_flag)
+ 504   1        {
+ 505   2          LED_SET_ON(LED_GROUP_4, LED_E);
+ 506   2          LED_SET_OFF(LED_GROUP_3, LED_E);
+ 507   2        }
+ 508   1        else
+ 509   1        {
+ 510   2          LED_SET_ON(LED_GROUP_3, LED_E);
+ 511   2          LED_SET_OFF(LED_GROUP_4, LED_E);
+ 512   2        }
+ 513   1        disp_dir = 0;
+ 514   1      }
+ 515          
+ 516          /*-------------------------------------------------------------------
+ 517                           »»Æø¶¯×÷
+ 518          -------------------------------------------------------------------*/
+ 519          void Turn_Ventilation(void)
+ 520          { 
+ 521   1        led_dir.huanq_flag = ~led_dir.huanq_flag;
+ 522   1        
+ 523   1        if(led_dir.huanq_flag)
+ 524   1        {
+ 525   2          LED_SET_ON(LED_GROUP_4, LED_DP);
+ 526   2          LED_SET_OFF(LED_GROUP_3, LED_DP);
+ 527   2          
+ 528   2          if(led_dir.chuif_flag == 1)                // ÏÈÅÐ¶Ï´µ·çÊÇ·ñ¿ªÆô
+ 529   2          {
+ 530   3            JS_15S_CNT = 15;                         // Èç¹û¿ªÆôÏÈ½øÈë¹Ø±Õ´µ·ç¶¨Ê±10Ãë
+ 531   3            Js_dir.Js_15s_flag = 1;
+ 532   3            TEMP_OR_TIMING = 3;                      // ÊýÂë¹ÜÏÔÊ¾¼ÆÃëÊý
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 10  
+
+ 533   3            Js_dir.Js_Start = 1;
+ 534   3          }
+ 535   2          else
+ 536   2          {
+ 537   3            load_Protocol(0x69, 0x03);               // ·ñÔòÖ±½Ó¿ªÆô»»Æø
+ 538   3          }
+ 539   2        }
+ 540   1        else
+ 541   1        {
+ 542   2          Js_dir.Js_15s_flag = 0;               // ¹Ø±Õ»»Æø£¬ÖÕÖ¹´µ·ç15Ãë¼ÆÊ±
+ 543   2          TEMP_OR_TIMING = 1;
+ 544   2          
+ 545   2          LED_SET_ON(LED_GROUP_3, LED_DP);
+ 546   2          LED_SET_OFF(LED_GROUP_4, LED_DP);
+ 547   2          
+ 548   2          load_Protocol(0x69, 0x83);
+ 549   2          
+ 550   2          if(Js_dir.Js_30s_flag == 0)
+ 551   2          {
+ 552   3            Js_dir.Js_Start = 0;
+ 553   3          }
+ 554   2        }
+ 555   1        disp_dir = 0;
+ 556   1      }
+ 557          
+ 558          /*-------------------------------------------------------------------
+ 559                           ÈÈ¸ÉÔï¶¯×÷
+ 560          -------------------------------------------------------------------*/
+ 561          void Turn_HotDry(void)
+ 562          { 
+ 563   1        led_dir.rgz_flag = ~led_dir.rgz_flag;
+ 564   1        
+ 565   1        if(led_dir.rgz_flag)
+ 566   1        {
+ 567   2          LED_SET_ON(LED_GROUP_2, LED_DP);
+ 568   2          LED_SET_OFF(LED_GROUP_1, LED_DP);
+ 569   2        }
+ 570   1        else
+ 571   1        {
+ 572   2          LED_SET_ON(LED_GROUP_1, LED_DP);
+ 573   2          LED_SET_OFF(LED_GROUP_2, LED_DP);
+ 574   2        }
+ 575   1        disp_dir = 0;
+ 576   1      }
+ 577          
+ 578          /*-------------------------------------------------------------------
+ 579                          Á¹¸ÉÔï¶¯×÷
+ 580          -------------------------------------------------------------------*/
+ 581          void Turn_CoolDry(void)
+ 582          { 
+ 583   1        led_dir.lgz_flag = ~led_dir.lgz_flag;
+ 584   1        
+ 585   1        if(led_dir.lgz_flag)
+ 586   1        {
+ 587   2          LED_SET_ON(LED_GROUP_2, LED_C);
+ 588   2          LED_SET_OFF(LED_GROUP_1, LED_C);
+ 589   2        }
+ 590   1        else
+ 591   1        {
+ 592   2          LED_SET_ON(LED_GROUP_1, LED_C);
+ 593   2          LED_SET_OFF(LED_GROUP_2, LED_C);
+ 594   2        }
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 11  
+
+ 595   1        disp_dir = 0;
+ 596   1      }
+ 597          
+ 598          /*-------------------------------------------------------------------
+ 599                           ¾»»¯³ýÊª¶¯×÷
+ 600          -------------------------------------------------------------------*/
+ 601          void Turn_PurifyDehumidify(void)
+ 602          { 
+ 603   1        led_dir.jhcs_flag = ~led_dir.jhcs_flag;
+ 604   1        
+ 605   1        if(led_dir.jhcs_flag)
+ 606   1        {
+ 607   2          LED_SET_ON(LED_GROUP_4, LED_C);
+ 608   2          LED_SET_OFF(LED_GROUP_3, LED_C);
+ 609   2        }
+ 610   1        else
+ 611   1        {
+ 612   2          LED_SET_ON(LED_GROUP_3, LED_C);
+ 613   2          LED_SET_OFF(LED_GROUP_4, LED_C);
+ 614   2        }
+ 615   1        disp_dir = 0;
+ 616   1      }
+ 617          
+ 618          /*-------------------------------------------------------------------
+ 619                           ¸É·¢Ä£Ê½¶¯×÷
+ 620          -------------------------------------------------------------------*/
+ 621          void Turn_DryingMode(void)
+ 622          { 
+ 623   1        led_dir.gfms_flag = ~led_dir.gfms_flag;
+ 624   1        
+ 625   1        if(led_dir.gfms_flag)
+ 626   1        {
+ 627   2          LED_SET_ON(LED_GROUP_4, LED_D);
+ 628   2          LED_SET_OFF(LED_GROUP_3, LED_D);
+ 629   2        }
+ 630   1        else
+ 631   1        {
+ 632   2          LED_SET_ON(LED_GROUP_3, LED_D);
+ 633   2          LED_SET_OFF(LED_GROUP_4, LED_D);
+ 634   2        }
+ 635   1        disp_dir = 0;
+ 636   1      }
+ 637          
+ 638          /*-------------------------------------------------------------------
+ 639                          ´ý»ú¶¯×÷
+ 640          -------------------------------------------------------------------*/
+ 641          void Turn_Standby(void)
+ 642          { 
+ 643   1        led_dir.Standby_flag = 1;
+ 644   1        TEMP_OR_TIMING = 2;
+ 645   1        Js_dir.Js_Start = 1;
+ 646   1        Js_dir.Js_30s_flag = 1;
+ 647   1        
+ 648   1        LED_GROUP_ALL_OFF(LED_GROUP_1);
+ 649   1        LED_GROUP_ALL_OFF(LED_GROUP_2);
+ 650   1        LED_GROUP_ALL_OFF(LED_GROUP_3);
+ 651   1        LED_GROUP_ALL_OFF(LED_GROUP_4);
+ 652   1        
+ 653   1        LED_SET_ON(LED_GROUP_2, LED_D);
+ 654   1        LED_SET_OFF(LED_GROUP_1, LED_D);
+ 655   1        
+ 656   1        Led_flag_init();
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 12  
+
+ 657   1        
+ 658   1        disp_dir = 0;
+ 659   1      }
+ 660          
+ 661          /*-------------------------------------------------------------------
+ 662                          Çå³ýÉÏ´ÎLED×´Ì¬
+ 663          -------------------------------------------------------------------*/
+ 664          void Clear_last_session(void)
+ 665          {   
+ 666   1          TEMP_OR_TIMING = 1;
+ 667   1          JS_30S_CNT = 30;
+ 668   1          JS_15S_CNT = 15;
+ 669   1          Js_dir.Js_TimerCnt = 0;
+ 670   1          Js_dir.Js_Start = 0;
+ 671   1          Js_dir.Js_30s_flag  = 0;
+ 672   1          Js_dir.Js_15s_flag = 0;
+ 673   1        
+ 674   1          LED_GROUP_ALL_OFF(LED_GROUP_2);
+ 675   1          LED_GROUP_ALL_OFF(LED_GROUP_4);
+ 676   1          
+ 677   1          LED_SET_ON(LED_GROUP_1, LED_D);
+ 678   1          LED_SET_OFF(LED_GROUP_2, LED_D);
+ 679   1      }
+ 680          
+ 681          /*-------------------------------------------------------------------
+ 682                         µ¹¼ÆÊ±º¯Êý
+ 683          -------------------------------------------------------------------*/
+ 684          void Countdown(void)
+ 685          {
+ 686   1          if(Js_dir.Js_Start)
+ 687   1          {
+ 688   2              if(Js_dir.Js_TimerCnt >= 500)
+ 689   2              {
+ 690   3                Js_dir.Js_TimerCnt = 0;
+ 691   3                
+ 692   3                if(Js_dir.Js_30s_flag == 1)          // Èç¹ûÊÇ´ý»úµÄ»°¾Í¼ÆÊ±ÈýÊ®Ãë
+ 693   3                { JS_30S_CNT--; }
+ 694   3                
+ 695   3                if(Js_dir.Js_15s_flag == 1)          // Èç¹ûÊÇ´µ·ç¹Ø±Õ¾Í¼ÆÊ±15Ãë
+ 696   3                {
+ 697   4                  JS_15S_CNT--;
+ 698   4                  led_dir.chuif_flag = ~led_dir.chuif_flag;
+ 699   4                  
+ 700   4                  if(led_dir.chuif_flag)
+ 701   4                  {
+ 702   5                    LED_SET_ON(LED_GROUP_2, LED_A);
+ 703   5                    LED_SET_OFF(LED_GROUP_1, LED_A);
+ 704   5                  }
+ 705   4                  else
+ 706   4                  {
+ 707   5                    LED_SET_ON(LED_GROUP_1, LED_A);
+ 708   5                    LED_SET_OFF(LED_GROUP_2, LED_A);
+ 709   5                  }
+ 710   4                  if(JS_15S_CNT == 0)
+ 711   4                  {
+ 712   5                    Js_dir.Js_15s_flag = 0;
+ 713   5                    TEMP_OR_TIMING = 1;
+ 714   5                    led_dir.chuif_flag = 0;
+ 715   5                    
+ 716   5                    LED_SET_ON(LED_GROUP_1, LED_A);
+ 717   5                    LED_SET_OFF(LED_GROUP_2, LED_A);
+ 718   5                    
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 13  
+
+ 719   5                    JS_15S_CNT = 15;
+ 720   5                    
+ 721   5                    load_Protocol(0x69, 0x82);          //----------------> ¼ÆÊ±½áÊø£¬·¢ËÍ´µ·ç¹Ø±ÕÖ¸Áî
+ 722   5                    
+ 723   5                    if(Js_dir.Js_30s_flag == 0)
+ 724   5                    {
+ 725   6                      Js_dir.Js_Start = 0;
+ 726   6                    }
+ 727   5                  }
+ 728   4                }
+ 729   3              
+ 730   3                if(JS_30S_CNT == 0)
+ 731   3                {
+ 732   4                  Clear_last_session();
+ 733   4                }
+ 734   3              }
+ 735   2          }
+ 736   1      }
+ 737          
+ 738          /*--------------------------------------------------------------------------------------------------------
+             ---
+ 739                                                   º¯Êý¶¯×÷×ª»»
+ 740          ----------------------------------------------------------------------------------------------------------
+             --*/
+ 741          void CmdSend_Function(void)
+ 742          {
+ 743   1         if(disp_dir == 0)
+ 744   1         {return;}
+ 745   1         
+ 746   1         if(active_func != disp_dir && disp_dir != 11)           // ÇÐ»»µ½È«ÐÂ¹¦ÄÜ£ºÏÈÇå³ýÉÏÒ»¸ö¹¦ÄÜµÄ¿ªÆôÖ¸Ê¾µÆ
+ 747   1         { Clear_last_session();
+ 748   2           active_func = disp_dir; }
+ 749   1         
+ 750   1         switch(disp_dir)
+ 751   1         {
+ 752   2           case 1:    Turn_Lighting();     break;                                // ÕÕÃ÷
+ 753   2           
+ 754   2           case 2:    Turn_Nightlight();   break;                                // Ð¡Ò¹µÆ
+ 755   2           
+ 756   2           case 3:    Turn_AI_Constant_Temperature();    break;                  // AIºãÎÂ   
+ 757   2           
+ 758   2           case 4:    Turn_SuperStrong_OdorRemoval();    break;                  // ³¬Ç¿¾»Î¶
+ 759   2           
+ 760   2           case 5:    Turn_Blow_dry();       break;                              // ´µ·ç
+ 761   2           
+ 762   2           case 6:    Turn_StrongWarmth();   break;                              // Ç¿Å¯
+ 763   2           
+ 764   2           case 7:    Turn_MildWarmth();     break;                              // ÈõÅ¯
+ 765   2           
+ 766   2           case 8:    Turn_AddaSymbol();     break;                              // '+'
+ 767   2           
+ 768   2           case 9:    Turn_MinusSign();      break;                              // '-'
+ 769   2           
+ 770   2           case 10:   Turn_Winddirec();      break;                              // ·çÏò
+ 771   2           
+ 772   2           case 11:   Turn_Ventilation();    break;                              // »»Æø
+ 773   2           
+ 774   2           case 12:   Turn_HotDry();         break;                              // ÈÈ¸ÉÔï
+ 775   2           
+ 776   2           case 13:   Turn_CoolDry();        break;                              // Á¹¸ÉÔï
+ 777   2           
+ 778   2           case 14:   Turn_PurifyDehumidify();   break;                          // ¾»»¯³ýÊª
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 14  
+
+ 779   2           
+ 780   2           case 15:   Turn_DryingMode();         break;                          // ¸É·¢Ä£Ê½
+ 781   2           
+ 782   2           case 16:   Turn_Standby();            break;                          // ´ý»ú
+ 783   2           
+ 784   2           default :  break;
+ 785   2           
+ 786   2         }
+ 787   1      }
+ 788          
+ 789          /*--------------------------------------------------------------------------------------------------------
+             --------------
+ 790                                                  MAIN
+ 791          ----------------------------------------------------------------------------------------------------------
+             ------------*/
+ 792          void main(void)
+ 793          {
+ 794   1        SystemInit();
+ 795   1        io_Initialize();
+ 796   1        Led_flag_init();
+ 797   1        TM1628A_Init();
+ 798   1        Timer0_Init();
+ 799   1        Timer1_Init();
+ 800   1        ADC_Init();
+ 801   1        
+ 802   1        EA = 1;
+ 803   1      
+ 804   1        TS_init();  
+ 805   1        
+ 806   1        LED_GROUP_ALL_ON(LED_GROUP_1);
+ 807   1        LED_GROUP_ALL_ON(LED_GROUP_2);
+ 808   1        LED_GROUP_ALL_ON(LED_GROUP_3);
+ 809   1        LED_GROUP_ALL_ON(LED_GROUP_4);
+ 810   1        while(Sys_Init)
+ 811   1        {
+ 812   2          WDFLG = 0XA5; 
+ 813   2          tm1628_vram[10] = seg_table_low[8];
+ 814   2          tm1628_vram[11] = seg_table_high[8];
+ 815   2          tm1628_vram[12] = seg_table_low[8];
+ 816   2          tm1628_vram[13] = seg_table_high[8];
+ 817   2          TM1628A_Refresh();
+ 818   2        }
+ 819   1        LED_GROUP_ALL_OFF(LED_GROUP_1);
+ 820   1        LED_GROUP_ALL_OFF(LED_GROUP_2);
+ 821   1        LED_GROUP_ALL_OFF(LED_GROUP_3);
+ 822   1        LED_GROUP_ALL_OFF(LED_GROUP_4);
+ 823   1        
+ 824   1        Uart0_PutChar(0X40);
+ 825   1      
+ 826   1        while(1)
+ 827   1        { 
+ 828   2          WDFLG = 0XA5;
+ 829   2          TS_Action();
+ 830   2          Button_handling();
+ 831   2          CmdSend_Function();
+ 832   2          Read_NTC_Temp();
+ 833   2          TM_DisplayEn();
+ 834   2          Countdown();
+ 835   2          
+ 836   2          if(!tx_busy)    
+ 837   2          { TM1628A_Refresh();}
+ 838   2            
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 15  
+
+ 839   2        }
+ 840   1      }
+ 841          
+ 842          /*-------------------------------------------------------------------
+ 843                          °´¼ü´¦Àí
+ 844          -------------------------------------------------------------------*/
+ 845          void Button_handling(void)
+ 846          {
+ 847   1      #if SUPPORT_WHEEL_SLIDER
+                  if(WheelSliderPosition != -1)
+                  {
+                    //µ±WheelSliderPosition²»µÈÓÚ-1Ê±£¬ ±íÊ¾»¬Ìõ»òÔ²»·ÓÐ´¥ÃþÊÂ¼þ·¢Éú¡£WheelSliderPositionµÄÖµ±íÊ¾»¬Ìõ»òÔ²»·
+             -µÄÎ»ÖÃ¡£
+                  }
+              #endif
+ 853   1      #if SUPPORT_KEY
+ 854   1      /*************************************************************************************************
+ 855   1      ±äÁ¿KeysFlagSNÊÇ´¥Ãþ¿â¶ÔÍâµÄÊý¾Ý½Ó¿Ú£¬KeysFlagSNµÄÃ¿Ò»Î»¶ÔÓ¦Ò»¸ö´¥Ãþ¼üµÄ×´Ì¬£¬Îª1±íÊ¾´¥Ãþ¼ü´¥·¢¡£¿É¶à¼üÍ¬Ê
+             -±´¥·¢¡£
+ 856   1      *************************************************************************************************/
+ 857   1          if(KeysFlagSN != 0)
+ 858   1          {
+ 859   2            switch(KeysFlagSN)
+ 860   2            {
+ 861   3              case 0x0001:
+ 862   3                break;
+ 863   3              case 0x0002:
+ 864   3                break;
+ 865   3              case 0x0004:
+ 866   3                break;
+ 867   3              //......
+ 868   3              default:
+ 869   3                break;
+ 870   3            }
+ 871   2          }
+ 872   1      #if GENERATE_TS_KEY_EN
+ 873   1      /*************************************************************************************************
+ 874   1      ±äÁ¿TS_KeyÊÇ¸ù¾ÝKeysFlagSNµÃµ½µÄ°´¼üÐÅÏ¢£¬ÒÔÏÂÎª°´¼ü²úÉúµÄ¹ý³Ì£º
+ 875   1      |---------------------------------------------------------------------------------------------------------
+             ---------------------------|
+ 876   1      | µ¥¼ü£ºÒÔK1ÎªÀý£¬K1°´¼ü²úÉúµÄÁ÷³ÌÈçÏÂËùÊ¾£º                                                                                        |
+ 877   1      |                                                                                                                                   |
+ 878   1      |           |---> K1|KEY_BREAK(¶Ì°´ËÉ¿ª)                                                                                            |
+ 879   1      | K1(°´ÏÂ)--|                                                                                                                       |
+ 880   1      |           |---> K1|KEY_LONG_START(³¤°´´óÔ¼1Ãë)---> K1|KEY_LONG(Ò»Ö±³¤°´£¬Ô¼Ã¿300ms²úÉúÒ»´Î³¤°´¼ü)---->K1|KEY
+             -_LONG_BREAK(³¤°´ËÉ¿ª) |
+ 881   1      |                                                ^                                                  |                               |
+ 882   1      |                                                |                                                  |                               |
+ 883   1      |                                                |----------<-----------<------------<--------------|                               |
+ 884   1      |---------------------------------------------------------------------------------------------------------
+             ---------------------------|
+ 885   1      
+ 886   1      |---------------------------------------------------------------------------------------------------------
+             ---------------------------------------------------------------|
+ 887   1      |                                                                                                                                                                       |
+ 888   1      | ¸´ºÏ¼ü£ºÒÔK1(K1=0x0001),K2(K2=0x0002)ÎªÀý£¬ µ±K1£¬K2Í¬Ê±°´ÏÂÊ±£¬²úÉú°´¼üÎª(K1<<5)|K2£¬¼´0x22, ²úÉú°´¼üµÄ
+             -Á÷³ÌÈçÏÂËùÊ¾£º                                                |
+ 889   1      |                                                                                                                                                                       |
+ 890   1      |                   |---> ((K1<<5)|K2)|KEY_BREAK(¶Ì°´ËÉ¿ª)                                                                                                              |
+ 891   1      | (K1<<5)|K2(°´ÏÂ)--|                                                                                                                                                   |
+ 892   1      |                   |---> ((K1<<5)|K2)|KEY_LONG_START(³¤°´´óÔ¼1Ãë)---> ((K1<<5)|K2)|KEY_LONG(Ò»Ö±³¤°´£¬Ô¼Ã¿300ms²úÉ
+             -ú³¤°´¼ü)---->((K1<<5)|K2)|KEY_LONG_BREAK(³¤°´ËÉ¿ª)    |
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 16  
+
+ 893   1      |                                                                  ^                                                         |                                          |
+ 894   1      |                                                                  |                                                         |                                          |
+ 895   1      |                                                                  |---------<-------------<----------------<----------------|                      
+             -                    |
+ 896   1      |---------------------------------------------------------------------------------------------------------
+             ---------------------------------------------------------------|
+ 897   1                                                                     
+ 898   1      ×¢Òâ£ºÓÉÓÚ¸´ºÏ¼ü°´ÏÂÊ±£¬Èí¼þ²»Ò»¶¨Í¬Ê±¼ì²âµ½Ë«¼ü£¬¶øÊÇÏÈ¼ì²âµ½µ¥¼ü°´ÏÂ£¬ÀýÈçÏÈ¼ì²âµ½K1£¬´ËÊ±»áÏÈ²úÉúK1¼ü£¬
+             -µÈµ½¼ì²âµ½K2Ò²°´
+ 899   1      ÏÂÊ±£¬²Å»á²úÉú°´¼ü(K1<<5)|K2£¬¼ì²âµ½Ë«¼üºó£¬Èç¹ûË«¼üÒ»Ö±°´ÏÂ£¬»á²úÉú((K1<<5)|K2)|KEY_LONG_STARTºÍ((K1<<5)|
+             -K2)|KEY_LONG£¬Èç¹û
+ 900   1      ÓÐÒ»¸ö¼üÏÈËÉÊÖ£¬»áÍ£Ö¹²úÉú°´¼ü£¬ µÈµ½Ë«¼ü¶¼ËÉ¿ªÊ±£¬²Å»á²úÉú((K1<<5)|K2)|KEY_BREAK(¶Ì°´ËÉ¿ª)»ò((K1<<5)|K2)|
+             -KEY_LONG_BREAK(³¤°´ËÉ¿ª)
+ 901   1      *************************************************************************************************/
+ 902   1          if(TS_Key != 0)
+ 903   1          {
+ 904   2            
+ 905   2            switch(TS_Key)
+ 906   2            {
+ 907   3              //µ¥°´¼üÏûÏ¢
+ 908   3              case K1:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢          
+ 909   3                disp_dir = 8;                                                      // ¼Ó·ûºÅ
+ 910   3                break;
+ 911   3              case (K1|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 912   3                break;
+ 913   3              case (K1|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+ 914   3                break;
+ 915   3              case (K1|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+ 916   3                break;
+ 917   3              case (K1|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+ 918   3                break;
+ 919   3        //µ¥°´¼üÏûÏ¢
+ 920   3              case K2:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+ 921   3                disp_dir = 4;                                                      // ³¬Ç¿¾»Î¶
+ 922   3                break;
+ 923   3              case (K2|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 924   3                break;
+ 925   3              case (K2|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+ 926   3                break;
+ 927   3              case (K2|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+ 928   3                break;
+ 929   3              case (K2|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+ 930   3                break;
+ 931   3      //µ¥°´¼üÏûÏ¢
+ 932   3              case K3:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+ 933   3                disp_dir = 9;                                                       // ¼õ·ûºÅ
+ 934   3                break;
+ 935   3              case (K3|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 936   3                break;
+ 937   3              case (K3|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+ 938   3                break;
+ 939   3              case (K3|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+ 940   3                break;
+ 941   3              case (K3|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+ 942   3                break;
+ 943   3      //µ¥°´¼üÏûÏ¢
+ 944   3              case K4:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢                            // ·çÏò
+ 945   3                disp_dir = 10;                 
+ 946   3                break;
+ 947   3              case (K4|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 948   3                break;
+ 949   3              case (K4|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 17  
+
+ 950   3                break;
+ 951   3              case (K4|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+ 952   3                break;
+ 953   3              case (K4|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+ 954   3                break;
+ 955   3      //µ¥°´¼üÏûÏ¢
+ 956   3              case K5:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+ 957   3                disp_dir = 16;                                                          // ´ý»ú
+ 958   3                break;
+ 959   3              case (K5|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 960   3                break;
+ 961   3              case (K5|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+ 962   3                break;
+ 963   3              case (K5|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+ 964   3                break;
+ 965   3              case (K5|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+ 966   3                break;
+ 967   3      //µ¥°´¼üÏûÏ¢
+ 968   3              case K6:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+ 969   3                disp_dir = 14;                                                             // ¾»»¯³ýÊª
+ 970   3                break;
+ 971   3              case (K6|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 972   3                break;
+ 973   3              case (K6|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+ 974   3                break;
+ 975   3              case (K6|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+ 976   3                break;
+ 977   3              case (K6|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+ 978   3                break;
+ 979   3      //µ¥°´¼üÏûÏ¢
+ 980   3              case K7:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+ 981   3                disp_dir = 15;                                                            //¸É·¢Ä£Ê½
+ 982   3                break;
+ 983   3              case (K7|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 984   3                break;
+ 985   3              case (K7|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+ 986   3                break;
+ 987   3              case (K7|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+ 988   3                break;
+ 989   3              case (K7|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+ 990   3                break;
+ 991   3      //µ¥°´¼üÏûÏ¢
+ 992   3              case K8:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+ 993   3                disp_dir = 13;                                                            // Á¹¸ÉÔï
+ 994   3                break;
+ 995   3              case (K8|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+ 996   3                break;
+ 997   3              case (K8|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+ 998   3                break;
+ 999   3              case (K8|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1000   3                break;
+1001   3              case (K8|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1002   3                break;    
+1003   3      //µ¥°´¼üÏûÏ¢
+1004   3              case K9:                  //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1005   3                disp_dir = 12;                                                           // ÈÈ¸ÉÔï
+1006   3                break;
+1007   3              case (K9|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1008   3                break;
+1009   3              case (K9|KEY_LONG_START): //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1010   3                break;
+1011   3              case (K9|KEY_LONG):       //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 18  
+
+1012   3                break;
+1013   3              case (K9|KEY_LONG_BREAK): //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1014   3                break;  
+1015   3      //µ¥°´¼üÏûÏ¢
+1016   3              case K10:                 //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1017   3                disp_dir = 11;                                                           // »»Æø
+1018   3                break;
+1019   3              case (K10|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1020   3                break;
+1021   3              case (K10|KEY_LONG_START):  //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1022   3                break;
+1023   3              case (K10|KEY_LONG):        //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1024   3                break;
+1025   3              case (K10|KEY_LONG_BREAK):  //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1026   3                break;                
+1027   3      //µ¥°´¼üÏûÏ¢
+1028   3              case K11:                 //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1029   3                disp_dir = 5;                                                            // ´µ·ç
+1030   3                break;
+1031   3              case (K11|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1032   3                break;
+1033   3              case (K11|KEY_LONG_START):  //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1034   3                break;
+1035   3              case (K11|KEY_LONG):        //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1036   3                break;
+1037   3              case (K11|KEY_LONG_BREAK):  //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1038   3                break;
+1039   3      //µ¥°´¼üÏûÏ¢
+1040   3              case K12:                 //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1041   3                disp_dir = 6;                                                         // Ç¿Èõ
+1042   3                break;
+1043   3              case (K12|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1044   3                break;
+1045   3              case (K12|KEY_LONG_START):  //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1046   3                break;
+1047   3              case (K12|KEY_LONG):        //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1048   3                break;
+1049   3              case (K12|KEY_LONG_BREAK):  //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1050   3                break;              
+1051   3      //µ¥°´¼üÏûÏ¢
+1052   3              case K13:                 //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1053   3                disp_dir = 1;                                                        // ÕÕÃ÷
+1054   3                break;
+1055   3              case (K13|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1056   3                break;
+1057   3              case (K13|KEY_LONG_START):  //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1058   3                break;
+1059   3              case (K13|KEY_LONG):        //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1060   3                break;
+1061   3              case (K13|KEY_LONG_BREAK):  //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1062   3                break;                
+1063   3      //µ¥°´¼üÏûÏ¢
+1064   3              case K14:                 //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1065   3                disp_dir = 2;                                                       // Ð¡Ò¹µÆ
+1066   3                break;
+1067   3              case (K14|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1068   3                break;
+1069   3              case (K14|KEY_LONG_START):  //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1070   3                break;
+1071   3              case (K14|KEY_LONG):        //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1072   3                break;
+1073   3              case (K14|KEY_LONG_BREAK):  //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 19  
+
+1074   3                break;                
+1075   3      //µ¥°´¼üÏûÏ¢
+1076   3              case K15:                 //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1077   3                disp_dir = 3;                                                    // AIºãÎÂ
+1078   3                break;
+1079   3              case (K15|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1080   3                break;
+1081   3              case (K15|KEY_LONG_START):  //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1082   3                break;
+1083   3              case (K15|KEY_LONG):        //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1084   3                break;
+1085   3              case (K15|KEY_LONG_BREAK):  //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1086   3                break;                
+1087   3      //µ¥°´¼üÏûÏ¢
+1088   3              case K16:                 //K1¶Ì°´²úÉúµÄ°´¼üÏûÏ¢
+1089   3                disp_dir = 7;                                                    //ÈõÅ¯
+1090   3                break;
+1091   3              case (K16|KEY_BREAK):      //K1¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+1092   3                break;
+1093   3              case (K16|KEY_LONG_START):  //K1³¤°´¿ªÊ¼²úÉúµÄÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+1094   3                break;
+1095   3              case (K16|KEY_LONG):        //K1³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+1096   3                break;
+1097   3              case (K16|KEY_LONG_BREAK):  //K1³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+1098   3                break;                          
+1099   3      #if GENERATE_DOUBLE_KEY_EN
+                //¸´ºÏ¼üÏûÏ¢
+                      case (K1<<5)|K2:                    //K1ºÍK2Í¬Ê±°´ÏÂÊ±²úÉúµÄ°´¼üÏûÏ¢
+              
+                        break;
+                      case ((K1<<5)|K2)|KEY_BREAK:        //K1ºÍK2¶Ì°´ËÉÊÖ²úÉúµÄ°´¼üÏûÏ¢
+              
+                        break;
+                      case ((K1<<5)|K2)|KEY_LONG_START:   //K1ºÍK2³¤°´¿ªÊ¼²úÉúµÄ°´¼üÏûÏ¢£¨³¤°´Ô¼1ÃëÊ±²úÉú£©
+                        break;
+                      case ((K1<<5)|K2)|KEY_LONG:         //K1ºÍK2³¤°´²úÉúµÄÏûÏ¢£¨Ã¿¸ôÔ¼300ms²úÉúÒ»´Î£©
+                        break;
+                      case ((K1<<5)|K2)|KEY_LONG_BREAK:   //K1ºÍK2³¤°´ËÉÊÖ²úÉúµÄÏûÏ¢
+                        break;
+              #endif
+1114   3            }
+1115   2          }
+1116   1      #endif
+1117   1      #endif
+1118   1        }
+1119          
+1120          /*--------------------------------------------------------------------------------------
+1121                                  ADCÖÐ¶Ï·þÎñº¯Êý
+1122          ---------------------------------------------------------------------------------------*/
+1123          void ADC_ISR() interrupt 7
+1124          {
+1125   1          unsigned int AD_Value;                    // ADC ²ÉÑùÖµ
+1126   1          unsigned char filtered;
+1127   1        
+1128   1        if (ADCON & ADIF)
+1129   1           {
+1130   2             
+1131   2              ADCON |= ADIF;                      // Çå³ý ADC ÖÐ¶Ï±êÖ¾
+1132   2        
+1133   2              AD_Value = (ADCDH << 4) | (ADCDL & 0x0F);
+1134   2              AD_Value >>= 4;
+1135   2              
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 20  
+
+1136   2              filtered = ADC_Filter_Process((unsigned char)AD_Value);
+1137   2              
+1138   2              if (filtered != 0xFF) {
+1139   3                  AdcData = filtered;
+1140   3              }
+1141   2      
+1142   2            ADCON |= AST(1);                        // Æô¶¯ÏÂÒ»´Î AD ×ª»»
+1143   2        }
+1144   1      }
+1145          
+1146          /*-------------------------------------------------------------------
+1147                           ¶¨Ê±Æ÷1·þÎñº¯Êý
+1148          -------------------------------------------------------------------*/
+1149          void Timer0_ISR(void) interrupt 1
+1150          {
+1151   1        TH0 = TH_VAL_T0;                //¸ß8Î»×°³õÖµ
+1152   1        TL0 = TL_VAL_T0;                //µÍ8Î»×°³õÖµ
+1153   1        
+1154   1        protocol_count++;
+1155   1        Protocol_TX();
+1156   1      }
+1157            
+1158          
+1159          /*-------------------------------------------------------------------
+1160                           ¶¨Ê±Æ÷1·þÎñº¯Êý
+1161          -------------------------------------------------------------------*/
+1162          void Timer1_ISR(void) interrupt 3
+1163          {
+1164   1        TH1 = TH_VAL_T1;                //¸ß8Î»×°³õÖµ
+1165   1        TL1 = TL_VAL_T1;                //µÍ8Î»×°³õÖµ
+1166   1        
+1167   1        adc_cnt++;
+1168   1        
+1169   1        if(Sys_Init != 0)
+1170   1        { Sys_Init--; }
+1171   1        else
+1172   1        { Sys_Init = 0; }
+1173   1        
+1174   1      //----------------------------------
+1175   1      // ADCË¢ÐÂ±êÖ¾
+1176   1        if(adc_cnt >= 2000)
+1177   1        { adc_cnt = 0;
+1178   2          adc_disp_flag = 1; }
+1179   1      
+1180   1      //----------------------------------
+1181   1      // 
+1182   1        if(Js_dir.Js_Start)
+1183   1        { Js_dir.Js_TimerCnt++; }
+1184   1        else
+1185   1        { Js_dir.Js_TimerCnt = 0; }
+1186   1        
+1187   1      }
+1188          /*--------------------------------------------------------------------------------------
+1189                                       ¡¾69Ð­Òé·¢ËÍº¯Êý¡¿
+1190          ---------------------------------------------------------------------------------------*/
+1191          void Protocol_TX(void)                       //ÐÞ¸ÄÔ­Òò£ºÐ­ÒéÖ¡ÆðÊ¼Î»ÊÇ×î³¤µÄµ¼Í¨Âö³å£¬µçÁ÷³å»÷×î´ó
+1192          {                                            //Ö¡Í·¿ªÆôË²¼ä²úÉú×îÇ¿µØµ¯¼â·å£¬¸ÉÈÅTM1628AËø´æÆ÷
+1193   1          if (Tx_69_Num != 0)                      //µ¼Í¨Ë²¼ä£¬µØÏß»ØÁ÷²úÉúµØµ¯ÔëÉù£¬µçÔ´¹ì²úÉú¼â·å/µøÂä
+1194   1           {                                       //Òò´ËÐè¸Ä±äÖ¡ÆðÊ¼Î»Ê±¼ä
+1195   2            switch (Protocol_Stat)
+1196   2                   {
+1197   3                    case 0: DATA_TX_L;                              //µÍµçÆ½ 1.2mS [Ö¡Í·]   Ô­ÏÈÎª5msºÁÃë£¬ÏÖ¸ÄÎª£º1.2ºÁÃë
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 21  
+
+1198   3                            if (protocol_count >= 50) 
+1199   3                               {protocol_count = 0;
+1200   4                                Protocol_Stat = 1;  
+1201   4                               }             
+1202   3                            break;
+1203   3      
+1204   3                    case 1: DATA_TX_H;                              //¸ßµçÆ½ 300uS        ´Ë²»ÓÃ¸Ä
+1205   3                            if (protocol_count >= 3)
+1206   3                               {protocol_count = 0;
+1207   4                                Protocol_Stat = 2;
+1208   4                               }             
+1209   3                            break;
+1210   3      
+1211   3                    case 2: DATA_TX_L;                              //µÍµçÆ½ 1 mS          Ô­ÏÈÎª3ºÁÃë£¬ÏÖ¸ÄÎª1ºÁÃë
+1212   3                            if (protocol_count >= 31)               // £¿£¿£¿ 30
+1213   3                               {protocol_count = 0;
+1214   4                                Protocol_Stat = 3;
+1215   4                               }                
+1216   3                            break;
+1217   3      
+1218   3                    case 3: DATA_TX_H;                              //¸ßµçÆ½ 300uS
+1219   3                            if (protocol_count >= 3)
+1220   3                               {protocol_count = 0;
+1221   4                                Protocol_Stat = 4;
+1222   4                               if (((tx_reg << protocol_len) & 0x80000000) == 0x80000000)   
+1223   4                                  {tw_count = 3;}                 //H = 300uS
+1224   4                               else
+1225   4                                  {tw_count = 10;}                //L = 9000uS    //£¿£¿£¿                         
+1226   4                               }             
+1227   3                            break;
+1228   3      
+1229   3                    case 4: DATA_TX_L;                              //µÍµçÆ½
+1230   3                           if (protocol_count >= tw_count)
+1231   3                              {protocol_count = 0;
+1232   4                               Protocol_Stat = 3;
+1233   4                               protocol_len++;
+1234   4                               if (protocol_len >= 32)
+1235   4                                  {protocol_len = 0;
+1236   5                                   Protocol_Stat = 5; 
+1237   5                                  }                          
+1238   4                              }            
+1239   3                            break;    
+1240   3      
+1241   3                    case 5: DATA_TX_H;                              //¸ßµçÆ½ 300uS [Ö¡Î²]
+1242   3                            if (protocol_count >= 3)
+1243   3                               {protocol_count = 0;
+1244   4                                Protocol_Stat = 6;
+1245   4                               }             
+1246   3                            break;
+1247   3      
+1248   3                    case 6: DATA_TX_L;                              //µÍµçÆ½ 300uS
+1249   3                            if (protocol_count >= 3)
+1250   3                               {protocol_count = 0;
+1251   4                                Protocol_Stat = 0;
+1252   4                                Tx_69_Num --;  
+1253   4                                 
+1254   4                                if(Tx_69_Num == 0)
+1255   4                                { DATA_TX_H;
+1256   5                                  tx_busy = 0;                     // ·¢ËÍÍê³É
+1257   5                                  tw_count = 0;
+1258   5                                  Protocol_Stat = 0;
+1259   5                                  protocol_len = 0;
+C51 COMPILER V9.56.0.0   MAIN                                                              08/14/2026 23:57:08 PAGE 22  
+
+1260   5                                  protocol_count = 0;
+1261   5                                }                   
+1262   4                            break;       
+1263   4                   }
+1264   3           }
+1265   2         }
+1266   1      }
+1267          #endif
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =   2332    ----
+   CONSTANT SIZE    =     20    ----
+   XDATA SIZE       =   ----    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =     25      16
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =   ----    ----
+   EDATA SIZE       =   ----    ----
+   HDATA SIZE       =   ----    ----
+   XDATA CONST SIZE =   ----    ----
+   FAR CONST SIZE   =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)

@@ -1,0 +1,157 @@
+C51 COMPILER V9.56.0.0   ADC                                                               08/14/2026 23:57:09 PAGE 1   
+
+
+C51 COMPILER V9.56.0.0, COMPILATION OF MODULE ADC
+OBJECT MODULE PLACED IN .\hex\adc.obj
+COMPILER INVOKED BY: C:\Keil_v5\C51\BIN\C51.EXE adc.c OMF2 OPTIMIZE(9,SIZE) BROWSE DEBUG PRINT(.\lst\adc.lst) TABS(2) OB
+                    -JECT(.\hex\adc.obj)
+
+line level    source
+
+   1          #include "includes\ca51f3sfr.h"
+   2          #include "Library\includes\adc.h"
+   3          /*--------------------------------------------------------------------------------------------------------
+             ------------------*/
+   4          bit adc_disp_flag;                  // ADC显示时标
+   5          
+   6          unsigned char AdcData = 0;         // 获取ADC采样值
+   7          signed char   NtcData = 0;         // 获取到的温度值
+   8          
+   9          static unsigned char xdata adc_sample_count = 0;    // ADC采样计数器
+  10          static unsigned int  xdata adc_sum = 0;             // ADC采样累加值
+  11          static unsigned char xdata adc_max = 0;             // 采样窗口中的最大值
+  12          static unsigned char xdata adc_min = 0;             // 采样窗口中的最大值
+  13          
+  14          /*--------------------------------------------------------------------------------------------------------
+             ------------------*/
+  15          const unsigned char code Tem_Table[82] = { 
+  16              189,187,185,183,180,178,176,173,171,169,
+  17              166,164,162,159,157,154,152,149,147,144,
+  18              142,140,137,135,132,130,128,125,123,120,
+  19              118,116,113,111,109,107,104,102,100,98,
+  20              96,94,92,90,88,86,84,82,80,78,
+  21              77,75,73,72,70,68,67,65,64,62,
+  22              61,59,58,56,55,54,53,51,50,49,
+  23              48,47,45,44,43,42,41,40,39,38,
+  24              37,37
+  25          };
+  26          /*--------------------------------------------------------------------------------------------------------
+             ------------------*/
+  27          
+  28          /*=============================【 初始化滤波器】=================================================*/
+  29          void ADC_Filter_Init()
+  30          {
+  31   1          adc_sample_count = 0;
+  32   1          adc_sum = 0;
+  33   1          adc_max = 0;
+  34   1          adc_min = 0;
+  35   1      }
+  36          /*-----------------------------------------------------------------------------------------------*/
+  37          
+  38          /*===========================【二分查找函数】=====================================================*/
+  39          unsigned char NTC_Lookup()
+  40          {
+  41   1          unsigned char Low = 0;          //查找表下限索引
+  42   1          unsigned char High = sizeof(Tem_Table)/sizeof(Tem_Table[0]) - 1;  //查找表上限索引
+  43   1          unsigned char Mid = 0;          // 中间索引
+  44   1          unsigned char i = 0; 
+  45   1          unsigned char Tempval;
+  46   1          
+  47   1          Tempval = AdcData;
+  48   1        
+  49   1        if(Tempval >= Tem_Table[Low])         // 边界检查：如果ADC值高于表中最高值，返回最低温度索引
+  50   1        {
+  51   2          return Low;
+C51 COMPILER V9.56.0.0   ADC                                                               08/14/2026 23:57:09 PAGE 2   
+
+  52   2        }
+  53   1        if(Tempval <= Tem_Table[High])        // 如果ADC值高于表中最高值，返回最高温度索引
+  54   1        {
+  55   2          return High;
+  56   2        }
+  57   1        
+  58   1        while((Low <= High))                   // 二分查找     
+  59   1        {
+  60   2           
+  61   2          Mid = (Low + High) / 2;              // 计算中间点
+  62   2          
+  63   2          if(Tem_Table[Mid] > Tempval)         // 中间值大于目标值，搜索右半区
+  64   2          {
+  65   3            Low = Mid + 1;
+  66   3          }
+  67   2          else if(Tempval >= Tem_Table[Mid - 1])   // 目标值位于上一区间，搜索左半区
+  68   2          {
+  69   3            High = Mid -1;
+  70   3          }
+  71   2          else if((Tem_Table[Mid - 1] > Tempval) && (Tempval >= Tem_Table[Mid]))
+  72   2          {
+  73   3            return Mid;                            // 找到匹配区间，返回当前索引
+  74   3          }
+  75   2          if(i++ > 100) return 0;
+  76   2        }
+  77   1        return 0;
+  78   1      }
+  79          /*-----------------------------------------------------------------------------------------------*/
+  80          
+  81          /*======================【ADC滤波处理函数】=======================================================*/
+  82          unsigned char ADC_Filter_Process(unsigned char new_sample)
+  83          {
+  84   1        if(adc_sample_count < 18)          // 采样阶段 ：搜集18个样本
+  85   1        {
+  86   2          if(adc_sample_count == 0)        // 首次采样初始化极值
+  87   2          {
+  88   3            adc_max = new_sample;
+  89   3            adc_min = new_sample;
+  90   3          }
+  91   2          else
+  92   2          {                                // 更新采样窗口的极值
+  93   3            if (new_sample > adc_max) adc_max = new_sample;
+  94   3            if (new_sample < adc_min) adc_min = new_sample;
+  95   3          }
+  96   2          
+  97   2          adc_sum += new_sample;           // 累加采样值并增加计数
+  98   2          adc_sample_count++;
+  99   2          
+ 100   2          return 0xFF;                     // 采样未完成
+ 101   2        }
+ 102   1          else {
+ 103   2      
+ 104   2                unsigned int temp_sum = adc_sum - adc_max - adc_min;    // 去除最大值和最小值
+ 105   2                unsigned char result = (unsigned char)(temp_sum >> 4);  // 计算平均值：右移4位==除以16
+ 106   2                
+ 107   2                ADC_Filter_Init();                                      // 重置滤波初值
+ 108   2                
+ 109   2                return result;
+ 110   2              }
+ 111   1        }
+ 112          
+ 113          /*-----------------------------------------------------------------------------------------------*/
+C51 COMPILER V9.56.0.0   ADC                                                               08/14/2026 23:57:09 PAGE 3   
+
+ 114          
+ 115          /*==========================-【温度查询处理】-====================================================*/
+ 116          void Read_NTC_Temp()
+ 117          {
+ 118   1        if(adc_disp_flag == 1)
+ 119   1        { adc_disp_flag = 0;
+ 120   2          NtcData = NTC_Lookup() - 4;
+ 121   2        }
+ 122   1      }
+
+
+MODULE INFORMATION:   STATIC OVERLAYABLE
+   CODE SIZE        =    260    ----
+   CONSTANT SIZE    =     82    ----
+   XDATA SIZE       =      5    ----
+   PDATA SIZE       =   ----    ----
+   DATA SIZE        =      2       4
+   IDATA SIZE       =   ----    ----
+   BIT SIZE         =      1    ----
+   EDATA SIZE       =   ----    ----
+   HDATA SIZE       =   ----    ----
+   XDATA CONST SIZE =   ----    ----
+   FAR CONST SIZE   =   ----    ----
+END OF MODULE INFORMATION.
+
+
+C51 COMPILATION COMPLETE.  0 WARNING(S),  0 ERROR(S)
